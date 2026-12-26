@@ -121,6 +121,7 @@ fun askTitle(context: Context, pkg: String, cap: String, write: Boolean) = when 
     cap == "notifications" -> context.getString(R.string.ask_notifications, pkg)
     cap == "notify" -> context.getString(R.string.ask_notify, pkg)
     cap == "media" -> context.getString(R.string.ask_media, pkg)
+    cap == "transcription" -> context.getString(R.string.ask_transcription, pkg)
     cap == "groq" -> context.getString(R.string.ask_groq, pkg)
     cap == "documents" -> context.getString(R.string.ask_documents, pkg)
     else -> context.getString(R.string.ask_http, pkg, cap.removePrefix("http:"))
@@ -131,7 +132,7 @@ fun osPermission(cap: String) = when (cap) {
     "calendar" -> Manifest.permission.READ_CALENDAR
     "location", "weather" -> Manifest.permission.ACCESS_COARSE_LOCATION
     "notify" -> Manifest.permission.POST_NOTIFICATIONS
-    "groq" -> Manifest.permission.RECORD_AUDIO
+    "transcription" -> Manifest.permission.RECORD_AUDIO
     else -> null
 }
 

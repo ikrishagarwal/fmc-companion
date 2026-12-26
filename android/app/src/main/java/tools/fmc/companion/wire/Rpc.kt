@@ -28,7 +28,7 @@ object Method {
     const val WEATHER = 0x30
     const val HTTP = 0x40
     const val HTTP_REQUEST = 0x41
-    /** Speech to text through the phone's Groq upload (docs/miniapp-rpc.md, `audio.transcribe`): a stream of chunks. */
+    /** Speech to text through the phone's speech service (docs/miniapp-rpc.md, `audio.transcribe`): a stream of chunks. */
     const val AUDIO = 0x42
     const val NOTIFICATIONS = 0x50
     const val STORAGE_GET = 0x60
@@ -389,7 +389,7 @@ suspend fun answer(pkg: String, msg: ByteArray, phone: Phone, budgetMs: Long = 7
     fun ok(cap: String) = grants[cap] == true && phone.osAllows(cap)
     if (method == Method.CAPS) {
         val fixed = listOf(Method.CALENDAR to "calendar", Method.LOCATION to "location", Method.WEATHER to "weather",
-            Method.AUDIO to "groq", Method.NOTIFICATIONS to "notifications", Method.NOTIFY to "notify",
+            Method.AUDIO to "transcription", Method.NOTIFICATIONS to "notifications", Method.NOTIFY to "notify",
             Method.MEDIA to "media", Method.MEDIA_CONTROL to "media").filter { ok(it.second) }.map { it.first }
         val docs = if (ok("documents")) (Method.DOC_LIST..Method.DOC_DELETE).toList() else emptyList()
         val http = if (grants.any { it.key.startsWith("http:") && it.value }) listOf(Method.HTTP, Method.HTTP_REQUEST) else emptyList()
@@ -455,10 +455,10 @@ private fun speechRecords(r: SpeechResult): List<ByteArray> {
 private suspend fun answerAudio(pkg: String, id: Int, args: ByteArray, phone: Phone): List<ByteArray>? {
     val audio = phone.state.audio
     fun permit() {
-        when (phone.grants(pkg)["groq"]) {
-            null -> { phone.ask(pkg, "groq", false); throw RpcError(RpcStatus.ASK) }
+        when (phone.grants(pkg)["transcription"]) {
+            null -> { phone.ask(pkg, "transcription", false); throw RpcError(RpcStatus.ASK) }
             false -> throw RpcError(RpcStatus.DENIED)
-            true -> if (!phone.osAllows("groq")) throw RpcError(RpcStatus.DENIED)
+            true -> if (!phone.osAllows("transcription")) throw RpcError(RpcStatus.DENIED)
         }
     }
     fun operation(at: Int = 1): ByteArray {

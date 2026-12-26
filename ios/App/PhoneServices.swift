@@ -60,7 +60,7 @@ import WireKit
         case "notifications": false
         // ponytail: the system drops a notification the user turned off; no sync read of that here
         case "notify": true
-        case "groq": true // speech permission or guarded Groq key checked in transcribe
+        case "transcription", "groq": true // speech permission or guarded Groq key checked in transcribe
         case "documents": true // folder selection checked in Documents
         default: cap.hasPrefix("http:")
         }
@@ -79,7 +79,7 @@ import WireKit
             if locations.authorizationStatus == .notDetermined { locations.requestWhenInUseAuthorization() }
         case "notify":
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-        case "groq":
+        case "transcription":
             if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
                 _ = await requestSpeechAuthorization()
             }
@@ -278,7 +278,7 @@ import WireKit
             logTranscribe(package, engine: "system", status: .denied)
             throw RPCStatus.denied
         }
-        guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
+        guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
             logTranscribe(package, engine: "system", status: .unavailable)
             throw RPCStatus.unavailable
         }
@@ -307,7 +307,8 @@ import WireKit
     }
 
     private func transcribeGroq(_ package: String, wav: Data) async throws -> String {
-        guard Permissions.shared.grants(package)["groq"] == true,
+        guard Permissions.shared.grants(package)["transcription"] == true,
+              Permissions.shared.grants(package)["groq"] == true,
               let key = Permissions.shared.groqKey(package) else {
             logTranscribe(package, engine: "groq", status: .denied)
             throw RPCStatus.denied
@@ -508,14 +509,12 @@ private func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizati
 }
 
 private func recognizeSpeech(url: URL) async throws -> String {
-    guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
+    guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
         throw RPCStatus.unavailable
     }
     let request = SFSpeechURLRecognitionRequest(url: url)
     request.shouldReportPartialResults = false
-    if recognizer.supportsOnDeviceRecognition {
-        request.requiresOnDeviceRecognition = true
-    }
+    request.requiresOnDeviceRecognition = true
     let state = SpeechRecognitionState()
     return try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in

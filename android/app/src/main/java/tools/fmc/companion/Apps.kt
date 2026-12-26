@@ -689,7 +689,8 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
     InstallErrorDialog(model)
     val app = WatchApp.all(model.listedLoader, grants).firstOrNull { it.name == name } ?: WatchApp(name)
     val listing = StoreApps.listing(name)
-    val caps = grants.caps(name)
+    val requested = grants.caps(name)
+    val caps = if ("transcription" in requested && "groq" !in requested) requested + "groq" else requested
     val allowed = grants.of(name)
     val offInOs = caps.filter { allowed[it] == true && !osAllows(context, it) }
     Column {
@@ -926,6 +927,7 @@ fun capTitle(cap: String) = when (cap) {
     "notifications" -> str(R.string.cap_notifications)
     "notify" -> str(R.string.cap_notify)
     "media" -> str(R.string.cap_media)
+    "transcription" -> str(R.string.cap_transcription)
     "groq" -> str(R.string.cap_groq)
     "documents" -> str(R.string.cap_documents)
     else -> cap.removePrefix("http:")
@@ -939,7 +941,7 @@ private fun CapTile(cap: String) = when (cap) {
     "notifications" -> IconTile(Icons.Default.Notifications, Color(0xFFE53935))
     "notify" -> IconTile(Icons.Default.Notifications, Color(0xFFFB8C00))
     "media" -> IconTile(Icons.Default.PlayArrow, Color(0xFFD81B60))
-    "groq" -> IconTile(Icons.Default.Call, Color(0xFF8E24AA))
+    "transcription", "groq" -> IconTile(Icons.Default.Call, Color(0xFF8E24AA))
     "documents" -> IconTile(Icons.Default.Edit, Color(0xFF546E7A))
     else -> IconTile(painterResource(R.drawable.ic_public), Color(0xFF757575))
 }

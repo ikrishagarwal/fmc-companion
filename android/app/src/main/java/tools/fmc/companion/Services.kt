@@ -195,6 +195,8 @@ class PhoneServices(private val context: Context, private val grants: Grants) : 
     }
 
     private suspend fun transcribeGroq(pkg: String, wav: ByteArray): String {
+        val allowed = grants.of(pkg)
+        if (allowed["transcription"] != true || allowed["groq"] != true) throw RpcError(RpcStatus.DENIED)
         val key = grants.groqKey(pkg) ?: throw RpcError(RpcStatus.DENIED)
         val (code, body) = fetch("https://api.groq.com/openai/v1/audio/transcriptions", timeoutMs = 20_000, max = 8192,
             method = "POST", body = groqMultipart(wav),
@@ -215,37 +217,12 @@ class PhoneServices(private val context: Context, private val grants: Grants) : 
     /** On-device / system SpeechRecognizer via EXTRA_AUDIO_SOURCE (API 33+) on the main looper. */
     private suspend fun transcribeSystem(wav: ByteArray): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) throw RpcError(RpcStatus.UNAVAILABLE)
-        val canOnDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        val canSystem = SpeechRecognizer.isRecognitionAvailable(context)
-        if (!canOnDevice && !canSystem) throw RpcError(RpcStatus.UNAVAILABLE)
+        if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) throw RpcError(RpcStatus.UNAVAILABLE)
         val pcmOffset = if (wav.size > 44 && wav.copyOfRange(0, 4).contentEquals("RIFF".toByteArray())) 44 else 0
         if (wav.size <= pcmOffset) throw RpcError(RpcStatus.BAD_REQUEST)
         val pcm16k = upsample8kTo16k(wav, pcmOffset)
-        val modes = buildList {
-            if (canOnDevice) add(true)
-            if (canSystem) add(false)
-        }
-        var lastErr: Exception? = null
-        for (onDevice in modes) {
-            try {
-                return runSystemRecognizer(pcm16k, onDevice)
-            } catch (e: RpcError) {
-                if (e.status == RpcStatus.DENIED) throw e
-                lastErr = e
-            } catch (e: NoSpeechException) {
-                lastErr = e
-            }
-        }
-        throw lastErr ?: RpcError(RpcStatus.UNAVAILABLE)
-    }
-
-    private suspend fun runSystemRecognizer(pcm16k: ByteArray, onDevice: Boolean): String {
         return withContext(Dispatchers.Main.immediate) {
-            val recognizer = if (onDevice) {
-                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-            } else {
-                SpeechRecognizer.createSpeechRecognizer(context)
-            }
+            val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             val pipe = ParcelFileDescriptor.createPipe()
             val readPfd = pipe[0]
             val writePfd = pipe[1]

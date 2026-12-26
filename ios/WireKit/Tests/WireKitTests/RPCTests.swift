@@ -502,77 +502,100 @@ private func samples(_ d: Data) -> [Int16] {
         call(RPCMethod.audio, [1, UInt8(seq & 0xFF), UInt8(seq >> 8)] + Array(b), id: id)
     }
     func start(_ id: UInt8) -> Data { call(RPCMethod.audio, [0, 1], id: id) }
-    func finish(_ id: UInt8) -> Data { call(RPCMethod.audio, [2], id: id) }
+    var operations = [UInt8: Data]()
+    @MainActor func begin(_ id: UInt8) async throws {
+        let reply = try #require(await ask(h, start(id), package: pkg))
+        #expect(reply.0 == .ok)
+        let op = try #require(reply.1.first)
+        #expect(op.count == 16)
+        operations[id] = op
+    }
+    func step(_ id: UInt8, _ code: UInt8) -> Data {
+        call(RPCMethod.audio, [code] + Array(operations[id] ?? Data()), id: id)
+    }
+    func finish(_ id: UInt8) -> Data { step(id, 2) }
+    @MainActor func complete(_ id: UInt8) async throws -> (RPCStatus, [Data]) {
+        let first = try #require(await ask(h, finish(id), package: pkg))
+        #expect(first.0 == .ok && first.1 == [Data([speechPending])])
+        for _ in 0..<200 {
+            let result = try #require(await ask(h, step(id, 4), package: pkg))
+            if result.0 != .ok || result.1 != [Data([speechPending])] { return result }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw RPCStatus.unavailable
+    }
 
-    // a chunk with no open stream is ignored; start asks for groq
+    // a chunk with no open stream is ignored; start asks for transcription
     #expect(await answer(chunk(220, block, id: 2), package: pkg, host: h) == [])
     #expect(await ask(h, start(1), package: pkg)?.0 == .ask)
-    #expect(h.asked == ["\(pkg) groq"])
-    h.given[pkg] = ["groq": true]
-    #expect(await ask(h, start(1), package: pkg)?.0 == .ok)
+    #expect(h.asked == ["\(pkg) transcription"])
+    h.given[pkg] = ["transcription": true, "groq": false]
+    try await begin(1)
     #expect(await ask(h, call(RPCMethod.audio, [0, 2], id: 1), package: pkg)?.0 == .badRequest, "format 1 only")
-    #expect(await ask(h, start(1), package: pkg)?.0 == .ok)
+    try await begin(1)
     #expect(await answer(chunk(0, block, id: 1), package: pkg, host: h) == [])
     #expect(await answer(chunk(1, block, id: 9), package: pkg, host: h) == [], "not the open id")
     #expect(await ask(h, chunk(2, Data([0, 0, 89, 0, 0]), id: 1), package: pkg)?.0 == .badRequest, "index over 88")
-    #expect(await ask(h, finish(1), package: pkg)?.0 == .badRequest, "the bad chunk dropped the stream")
-    #expect(await ask(h, finish(1), package: pkg)?.0 == .badRequest, "no stream")
+    #expect(await ask(h, finish(1), package: pkg)?.0 == .notFound, "the bad chunk dropped the stream")
+    #expect(await ask(h, finish(1), package: pkg)?.0 == .notFound, "no stream")
 
     // under 1 s is refused and dropped
-    #expect(await ask(h, start(3), package: pkg)?.0 == .ok)
+    try await begin(3)
     for i in 0..<8 { #expect(await answer(chunk(UInt16(i), block, id: 3), package: pkg, host: h) == []) }
     #expect(await ask(h, finish(3), package: pkg)?.0 == .badRequest)
-    #expect(await ask(h, finish(3), package: pkg)?.0 == .badRequest)
+    #expect(await ask(h, finish(3), package: pkg)?.0 == .notFound)
 
     // a full stream: 35 blocks of 234 samples = 8190
-    #expect(await ask(h, start(4), package: pkg)?.0 == .ok)
+    try await begin(4)
     for i in 0..<35 { #expect(await answer(chunk(UInt16(i), block, id: 4), package: pkg, host: h) == []) }
-    let r = try #require(await ask(h, finish(4), package: pkg))
-    #expect(r.0 == .ok && r.1 == transcriptRecords("hello"))
+    let r = try await complete(4)
+    #expect(r.0 == .ok && r.1 == [Data([speechFinal])] + transcriptRecords("hello"))
     #expect(h.wavs.count == 1)
     let decoded = decodeADPCM(block)!
     #expect(h.wavs[0] == wavPCM16((0..<35).flatMap { _ in decoded }), "8 kHz mono WAV")
     // a repeated finish returns the cached transcript without another upload
-    #expect(await ask(h, finish(4), package: pkg)?.1 == transcriptRecords("hello"))
+    #expect(await ask(h, finish(4), package: pkg)?.1 == [Data([speechFinal])] + transcriptRecords("hello"))
     #expect(h.wavs.count == 1)
     // a new start drops both the open stream and the cached transcript
-    #expect(await ask(h, start(5), package: pkg)?.0 == .ok)
-    #expect(await ask(h, finish(4), package: pkg)?.0 == .badRequest)
+    try await begin(5)
+    #expect(await ask(h, finish(4), package: pkg)?.0 == .notFound)
 
-    // an upload error leaves the stream open for a retry
-    #expect(await ask(h, start(6), package: pkg)?.0 == .ok)
+    // a failed operation stays terminal until the next recording
+    try await begin(6)
     for i in 0..<35 { #expect(await answer(chunk(UInt16(i), block, id: 6), package: pkg, host: h) == []) }
     h.transcribeError = .unavailable
-    #expect(await ask(h, finish(6), package: pkg)?.0 == .unavailable)
+    let failure = try await complete(6)
+    #expect(failure.0 == .unavailable)
     h.transcribeError = nil
-    #expect(await ask(h, finish(6), package: pkg)?.0 == .ok)
-    #expect(h.wavs.count == 3)
+    #expect(await ask(h, finish(6), package: pkg)?.0 == .unavailable)
+    #expect(h.wavs.count == 2)
 
     // the transcript becomes records; the key question is per package
     h.transcript = "one two"
-    #expect(await ask(h, start(7), package: pkg)?.0 == .ok)
+    try await begin(7)
     for i in 0..<35 { #expect(await answer(chunk(UInt16(i), block, id: 7), package: pkg, host: h) == []) }
-    #expect(await ask(h, finish(7), package: pkg)?.1 == transcriptRecords("one two"))
+    let next = try await complete(7)
+    #expect(next.1 == [Data([speechFinal])] + transcriptRecords("one two"))
     #expect(await ask(h, call(RPCMethod.caps), package: pkg)?.1 == [Data([RPCMethod.audio]) + storageIDs])
-    h.given["other.app"] = ["groq": false]
+    h.given["other.app"] = ["transcription": false]
     #expect(await ask(h, start(10), package: "other.app")?.0 == .denied)
     h.given["other.app"] = nil
     #expect(await ask(h, start(11), package: "other.app")?.0 == .ask)
 
     // cancel clears the open stream and the cached transcript
-    #expect(await ask(h, start(8), package: pkg)?.0 == .ok)
-    #expect(await ask(h, call(RPCMethod.audio, [3], id: 8), package: pkg)?.0 == .ok)
-    #expect(await ask(h, finish(8), package: pkg)?.0 == .badRequest)
+    try await begin(8)
+    #expect(await ask(h, step(8, 3), package: pkg)?.0 == .ok)
+    #expect(await ask(h, finish(8), package: pkg)?.0 == .notFound)
     #expect(await answer(chunk(0, block, id: 8), package: pkg, host: h) == [], "cancelled: ignored")
-    #expect(await ask(h, call(RPCMethod.audio, [3, 0], id: 8), package: pkg)?.0 == .badRequest, "cancel takes no args")
+    #expect(await ask(h, call(RPCMethod.audio, [3, 0], id: 8), package: pkg)?.0 == .badRequest, "cancel requires a 16-byte operation ID")
 
     // 60 s is the cap: 2052 blocks of 234 samples is 480168
-    #expect(await ask(h, start(9), package: pkg)?.0 == .ok)
+    try await begin(9)
     for i in 0..<2051 {
         #expect(await answer(chunk(UInt16(i % 65536), block, id: 9), package: pkg, host: h) == [])
     }
     #expect(await ask(h, chunk(2051, block, id: 9), package: pkg)?.0 == .tooLarge)
-    #expect(await ask(h, finish(9), package: pkg)?.0 == .badRequest, "dropped after TOO_LARGE")
+    #expect(await ask(h, finish(9), package: pkg)?.0 == .notFound, "dropped after TOO_LARGE")
 }
 
 

@@ -166,6 +166,7 @@ import WireKit
         case "weather": String(localized: "the weather where you are")
         case "notifications": String(localized: "your notifications")
         case "notify": String(localized: "to send you notifications")
+        case "transcription": String(localized: "to transcribe watch recordings on this phone")
         case "groq": String(localized: "to send your voice to Groq for transcription")
         case "documents": String(localized: "to read and write files in a folder you choose")
         default: cap.hasPrefix("http:") ? String(localized: "the web: \(String(cap.dropFirst(5)))") : cap

@@ -922,7 +922,8 @@ struct AppView: View {
 
     var body: some View {
         let app = WatchApp.all(watch.listedLoader, perms).first { $0.name == name } ?? WatchApp(name: name, header: nil, slot: nil)
-        let caps = perms.caps(name)
+        let requested = perms.caps(name)
+        let caps = requested.contains("transcription") && !requested.contains("groq") ? requested + ["groq"] : requested
         let listing = StoreApps.shared.listing(name)
         List {
             if store, let listing { storeSections(app, listing) } else { settingsSections(app, caps, listing) }
@@ -1125,7 +1126,7 @@ struct AppView: View {
                                 Text("Groq first, System fallback").tag(Permissions.TranscriberOrder.groqFirst)
                             }
                             .padding(.leading, 41)
-                            Text("System uses Apple Speech Recognition (on-device when supported; allow Speech Recognition when prompted). Groq is optional and requires an API key.")
+                            Text("System uses Apple Speech Recognition (requires on-device support; allow Speech Recognition when prompted). Groq is optional and requires an API key.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .padding(.leading, 41)
@@ -1189,7 +1190,8 @@ struct AppView: View {
         case "weather": String(localized: "Weather")
         case "notifications": String(localized: "Notifications")
         case "notify": String(localized: "Send Notifications")
-        case "groq": String(localized: "Groq Transcription")
+        case "transcription": String(localized: "Speech transcription")
+        case "groq": String(localized: "Allow audio uploads to Groq")
         case "documents": String(localized: "Documents folder")
         default: cap.hasPrefix("http:") ? String(cap.dropFirst(5)) : cap
         }
@@ -1203,7 +1205,7 @@ struct AppView: View {
         case "weather": "cloud.sun.fill"
         case "notifications": "bell.badge.fill"
         case "notify": "app.badge.fill"
-        case "groq": "waveform"
+        case "transcription", "groq": "waveform"
         case "documents": "folder.fill"
         default: "globe"
         }
@@ -1215,7 +1217,7 @@ struct AppView: View {
         case "notify": .orange
         case "location", "reminders": .blue
         case "weather": .cyan
-        case "groq": .purple
+        case "transcription", "groq": .purple
         case "documents": .teal
         default: .gray
         }

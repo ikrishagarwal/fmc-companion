@@ -173,7 +173,9 @@
     <string name="cap_notify">Send notifications</string>
     <string name="cap_media">Media</string>
     <string name="app_other_watch">%1$s is made for another watch model and can\'t run on this one.</string>
-    <string name="cap_groq">Groq transcription</string>
+    <string name="ask_transcription">%1$s wants to transcribe watch recordings on this phone</string>
+    <string name="cap_transcription">Speech transcription</string>
+    <string name="cap_groq">Allow audio uploads to Groq</string>
     <string name="cap_documents">Documents folder</string>
     <string name="doc_folder">Documents folder</string>
     <string name="doc_no_folder">No folder selected</string>

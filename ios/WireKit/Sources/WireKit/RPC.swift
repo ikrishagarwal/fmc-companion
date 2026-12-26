@@ -12,7 +12,7 @@ public enum RPCMethod {
     public static let reminders: UInt8 = 0x11, reminderDone: UInt8 = 0x12, reminderLists: UInt8 = 0x13
     public static let caps: UInt8 = 0x01, calendar: UInt8 = 0x10, location: UInt8 = 0x20, weather: UInt8 = 0x30
     public static let http: UInt8 = 0x40, httpRequest: UInt8 = 0x41, notifications: UInt8 = 0x50
-    /// Speech to text through the phone's Groq upload (docs/miniapp-rpc.md, `audio.transcribe`): a stream of chunks.
+    /// Speech to text through the phone's speech service (docs/miniapp-rpc.md, `audio.transcribe`): a stream of chunks.
     public static let audio: UInt8 = 0x42
     public static let storageGet: UInt8 = 0x60, storagePut: UInt8 = 0x61, storageDelete: UInt8 = 0x62
     public static let battery: UInt8 = 0x70, notify: UInt8 = 0x51
@@ -530,7 +530,7 @@ public func answer(_ message: Data, package: String?, host: any RPCHost,
         if g.contains(where: { $0.key.hasPrefix("http:") && $0.value }) { ids += [RPCMethod.http, RPCMethod.httpRequest] }
         if host.notificationsAvailable, on("notifications") { ids.append(RPCMethod.notifications) }
         if on("notify") { ids.append(RPCMethod.notify) }
-        if on("groq") { ids.append(RPCMethod.audio) }
+        if on("transcription") { ids.append(RPCMethod.audio) }
         if on("documents") { ids += Array(RPCMethod.docList...RPCMethod.docDelete) }
         ids += RPCMethod.free
         return ids.isEmpty ? [] : [Data(ids)]
@@ -594,7 +594,7 @@ public func answer(_ message: Data, package: String?, host: any RPCHost,
         switch step {
         case 0:
             guard a.count == 2, a[1] == 1 else { throw RPCStatus.badRequest }
-            try permit("groq")
+            try permit("transcription")
             return [audio.start(package, requestId: id)]
         case 1:
             guard audio.isOpen(package, id: id) else { return nil }
@@ -607,7 +607,7 @@ public func answer(_ message: Data, package: String?, host: any RPCHost,
             return nil
         case 2, 4:
             let op = try operation()
-            try permit("groq")
+            try permit("transcription")
             if step == 4 {
                 guard let snap = audio.result(package, operation: op) else { throw RPCStatus.notFound }
                 return try speechRecords(snap)
@@ -633,7 +633,7 @@ public func answer(_ message: Data, package: String?, host: any RPCHost,
             return [Data([speechPending])]
         case 3:
             let op = try operation()
-            try permit("groq")
+            try permit("transcription")
             audio.cancel(package, operation: op)
             return []
         default:
