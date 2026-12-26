@@ -60,7 +60,7 @@ import WireKit
         case "notifications": false
         // ponytail: the system drops a notification the user turned off; no sync read of that here
         case "notify": true
-        case "groq": true // speech permission or guarded Groq key checked in transcribe
+        case "transcription", "hosted": true // speech permission or guarded Hosted key checked in transcribe
         case "documents": true // folder selection checked in Documents
         default: cap.hasPrefix("http:")
         }
@@ -79,7 +79,7 @@ import WireKit
             if locations.authorizationStatus == .notDetermined { locations.requestWhenInUseAuthorization() }
         case "notify":
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-        case "groq":
+        case "transcription":
             if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
                 _ = await requestSpeechAuthorization()
             }
@@ -244,29 +244,24 @@ import WireKit
         try await Documents.shared.handle(package, method: method, args: args)
     }
 
-    /// audio.transcribe's finish: native Speech first by default, or Groq first when configured; Groq only runs when
+    /// audio.transcribe's finish: native Speech first by default, or Hosted first when configured; Hosted only runs when
     /// granted and a key is configured. Audio, transcripts, and keys are never logged.
     func transcribe(_ package: String, wav: Data) async throws -> String {
         let order = Permissions.shared.transcriberOrder(package)
-        let groqAllowed = Permissions.shared.grants(package)["groq"] == true && Permissions.shared.groqKey(package) != nil
-        switch order {
-        case .systemFirst:
-            do {
-                return try await transcribeSystem(package, wav: wav)
-            } catch {
-                guard groqAllowed else { throw error }
-                return try await transcribeGroq(package, wav: wav)
-            }
-        case .groqFirst:
-            guard groqAllowed else {
-                return try await transcribeSystem(package, wav: wav)
-            }
-            do {
-                return try await transcribeGroq(package, wav: wav)
-            } catch {
-                return try await transcribeSystem(package, wav: wav)
-            }
+        var providers: [@MainActor () async throws -> String] = [
+            { try await self.transcribeSystem(package, wav: wav) }
+        ]
+        if Permissions.shared.grants(package)["hosted"] == true && Permissions.shared.endpoint(package) != nil {
+            providers.append { try await self.transcribeHosted(package, wav: wav) }
         }
+        if order == .hostedFirst { providers.reverse() }
+        var failure: Error = RPCStatus.unavailable
+        for provider in providers {
+            try Task.checkCancellation()
+            do { return try await provider() }
+            catch { failure = error }
+        }
+        throw failure
     }
 
     private func transcribeSystem(_ package: String, wav: Data) async throws -> String {
@@ -278,7 +273,7 @@ import WireKit
             logTranscribe(package, engine: "system", status: .denied)
             throw RPCStatus.denied
         }
-        guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
+        guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
             logTranscribe(package, engine: "system", status: .unavailable)
             throw RPCStatus.unavailable
         }
@@ -306,23 +301,24 @@ import WireKit
         }
     }
 
-    private func transcribeGroq(_ package: String, wav: Data) async throws -> String {
-        guard Permissions.shared.grants(package)["groq"] == true,
-              let key = Permissions.shared.groqKey(package) else {
-            logTranscribe(package, engine: "groq", status: .denied)
+    private func transcribeHosted(_ package: String, wav: Data) async throws -> String {
+        guard Permissions.shared.grants(package)["transcription"] == true,
+              Permissions.shared.grants(package)["hosted"] == true,
+              let provider = Permissions.shared.endpoint(package) else {
+            logTranscribe(package, engine: "hosted", status: .denied)
             throw RPCStatus.denied
         }
-        var req = URLRequest(url: URL(string: "https://api.groq.com/openai/v1/audio/transcriptions")!, timeoutInterval: 20)
+        var req = URLRequest(url: provider.url, timeoutInterval: 20)
         req.httpMethod = "POST"
         req.setValue("FMC-Companion", forHTTPHeaderField: "User-Agent")
-        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        req.setValue("multipart/form-data; boundary=\(groqBoundary)", forHTTPHeaderField: "Content-Type")
-        req.httpBody = groqMultipart(wav: wav)
+        req.setValue("Bearer \(provider.token)", forHTTPHeaderField: "Authorization")
+        req.setValue("multipart/form-data; boundary=\(hostedBoundary)", forHTTPHeaderField: "Content-Type")
+        req.httpBody = hostedMultipart(wav: wav, model: provider.model)
         let code: Int
         let body: Data
         do {
             (code, body) = try await withDeadline(.seconds(25)) { [req] in
-                let (bytes, response) = try await Self.groq.bytes(for: req, delegate: SameHost())
+                let (bytes, response) = try await Self.hosted.bytes(for: req, delegate: NoSpeechRedirect())
                 var body = Data()
                 for try await b in bytes {
                     body.append(b)
@@ -331,25 +327,25 @@ import WireKit
                 return ((response as? HTTPURLResponse)?.statusCode ?? 0, body)
             }
         } catch let status as RPCStatus {
-            logTranscribe(package, engine: "groq", status: status)
+            logTranscribe(package, engine: "hosted", status: status)
             throw status
         } catch {
-            logTranscribe(package, engine: "groq", status: .unavailable)
+            logTranscribe(package, engine: "hosted", status: .unavailable)
             throw RPCStatus.unavailable
         }
         switch code {
         case 200..<300:
             let text = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            logTranscribe(package, engine: "groq", status: .ok)
+            logTranscribe(package, engine: "hosted", status: .ok)
             return text
         case 401, 403:
-            logTranscribe(package, engine: "groq", status: .denied)
+            logTranscribe(package, engine: "hosted", status: .denied)
             throw RPCStatus.denied
         case 413:
-            logTranscribe(package, engine: "groq", status: .tooLarge)
+            logTranscribe(package, engine: "hosted", status: .tooLarge)
             throw RPCStatus.tooLarge
         default:
-            logTranscribe(package, engine: "groq", status: .unavailable)
+            logTranscribe(package, engine: "hosted", status: .unavailable)
             throw RPCStatus.unavailable
         }
     }
@@ -403,7 +399,7 @@ import WireKit
         return URLSession(configuration: c)
     }()
 
-    private static let groq: URLSession = {
+    private static let hosted: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.httpCookieStorage = nil
         c.httpShouldSetCookies = false
@@ -464,6 +460,11 @@ extension PhoneServices: CLLocationManagerDelegate {
 }
 
 /// Redirects only within the URL's host; a redirect elsewhere answers with its 3xx.
+private final class NoSpeechRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest: URLRequest) async -> URLRequest? { nil }
+}
+
 final class SameHost: NSObject, URLSessionTaskDelegate {
     func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse,
                     newRequest: URLRequest) async -> URLRequest? {
@@ -508,14 +509,12 @@ private func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizati
 }
 
 private func recognizeSpeech(url: URL) async throws -> String {
-    guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
+    guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
         throw RPCStatus.unavailable
     }
     let request = SFSpeechURLRecognitionRequest(url: url)
     request.shouldReportPartialResults = false
-    if recognizer.supportsOnDeviceRecognition {
-        request.requiresOnDeviceRecognition = true
-    }
+    request.requiresOnDeviceRecognition = true
     let state = SpeechRecognitionState()
     return try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in

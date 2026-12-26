@@ -357,11 +357,11 @@ struct AppsTab: View {
                 .navigationDestination(for: String.self) { value in
                     // "store:<name>" from All: the store page; a bare name: the app's settings
                     // "headers:<name>|<host>": the headers its requests to that host carry
-                    // "groqkey:<name>": the Groq API key of audio.transcribe
+                    // "hostedkey:<name>": the Speech provider of audio.transcribe
                     if value == "firmware" { FirmwareView() }
                     else if value.hasPrefix("list:") { StoreListView(kind: String(value.dropFirst(5))) }
                     else if value.hasPrefix("store:") { AppView(name: String(value.dropFirst(6)), store: true) }
-                    else if value.hasPrefix("groqkey:") { GroqKeyView(package: String(value.dropFirst(8))) }
+                    else if value.hasPrefix("hostedkey:") { HostedKeyView(package: String(value.dropFirst("hostedkey:".count))) }
                     else if value.hasPrefix("headers:") {
                         let p = value.dropFirst(8).split(separator: "|", maxSplits: 1).map(String.init)
                         HeadersView(package: p[0], host: p.count > 1 ? p[1] : "")
@@ -922,7 +922,8 @@ struct AppView: View {
 
     var body: some View {
         let app = WatchApp.all(watch.listedLoader, perms).first { $0.name == name } ?? WatchApp(name: name, header: nil, slot: nil)
-        let caps = perms.caps(name)
+        let requested = perms.caps(name)
+        let caps = requested.contains("transcription") && !requested.contains("hosted") ? requested + ["hosted"] : requested
         let listing = StoreApps.shared.listing(name)
         List {
             if store, let listing { storeSections(app, listing) } else { settingsSections(app, caps, listing) }
@@ -1110,10 +1111,10 @@ struct AppView: View {
                                 .padding(.leading, 41)
                             }
                         }
-                        if cap == "groq" {
-                            NavigationLink(value: "groqkey:\(name)") {
-                                LabeledContent("Groq API key") {
-                                    Text(perms.groqKey(name) == nil ? String(localized: "Not set") : String(localized: "Set"))
+                        if cap == "hosted" {
+                            NavigationLink(value: "hostedkey:\(name)") {
+                                LabeledContent("Speech provider") {
+                                    Text(perms.endpoint(name) == nil ? String(localized: "Not set") : String(localized: "Set"))
                                 }
                                 .padding(.leading, 41)
                             }
@@ -1121,11 +1122,11 @@ struct AppView: View {
                                 get: { perms.transcriberOrder(name) },
                                 set: { perms.setTranscriberOrder(name, $0) }
                             )) {
-                                Text("System first, Groq fallback").tag(Permissions.TranscriberOrder.systemFirst)
-                                Text("Groq first, System fallback").tag(Permissions.TranscriberOrder.groqFirst)
+                                Text("System first, Hosted fallback").tag(Permissions.TranscriberOrder.systemFirst)
+                                Text("Hosted first, System fallback").tag(Permissions.TranscriberOrder.hostedFirst)
                             }
                             .padding(.leading, 41)
-                            Text("System uses Apple Speech Recognition (on-device when supported; allow Speech Recognition when prompted). Groq is optional and requires an API key.")
+                            Text("System uses Apple Speech Recognition (requires on-device support; allow Speech Recognition when prompted). Hosted speech requires a configured provider.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .padding(.leading, 41)
@@ -1189,7 +1190,8 @@ struct AppView: View {
         case "weather": String(localized: "Weather")
         case "notifications": String(localized: "Notifications")
         case "notify": String(localized: "Send Notifications")
-        case "groq": String(localized: "Groq Transcription")
+        case "transcription": String(localized: "Speech transcription")
+        case "hosted": String(localized: "Allow audio uploads to your speech provider")
         case "documents": String(localized: "Documents folder")
         default: cap.hasPrefix("http:") ? String(cap.dropFirst(5)) : cap
         }
@@ -1203,7 +1205,7 @@ struct AppView: View {
         case "weather": "cloud.sun.fill"
         case "notifications": "bell.badge.fill"
         case "notify": "app.badge.fill"
-        case "groq": "waveform"
+        case "transcription", "hosted": "waveform"
         case "documents": "folder.fill"
         default: "globe"
         }
@@ -1215,7 +1217,7 @@ struct AppView: View {
         case "notify": .orange
         case "location", "reminders": .blue
         case "weather": .cyan
-        case "groq": .purple
+        case "transcription", "hosted": .purple
         case "documents": .teal
         default: .gray
         }
@@ -1340,25 +1342,54 @@ struct SettingField: View {
     }
 }
 
-/// The Groq API key of audio.transcribe: in the Keychain, never sent to the watch.
-struct GroqKeyView: View {
+struct HostedKeyView: View {
     let package: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var url = ""
+    @State private var model = ""
     @State private var key = ""
+
+    private var provider: Permissions.SpeechEndpoint? {
+        guard let endpoint = URL(string: url) else { return nil }
+        let value = Permissions.SpeechEndpoint(url: endpoint, model: model, token: key)
+        return value.valid ? value : nil
+    }
 
     var body: some View {
         List {
             Section {
+                TextField("HTTPS transcription endpoint", text: Binding(
+                    get: { url }, set: { url = $0; key = "" }
+                )).keyboardType(.URL)
+                TextField("Model", text: $model)
                 SecureField("API key", text: $key)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+            } header: {
+                Text("Whisper-compatible API")
             } footer: {
-                Text("Used to send \(package)'s recordings to Groq's whisper-large-v3-turbo for transcription. It stays on this iPhone in the Keychain and is sent only to api.groq.com; it never goes to the watch.")
+                Text("When uploads are allowed, \(package) can send recordings to this endpoint. Your key is stored in Keychain.")
+            }
+            Button("Save provider") {
+                guard let provider else { return }
+                Permissions.shared.setEndpoint(package, provider)
+                dismiss()
+            }.disabled(provider == nil)
+            if Permissions.shared.endpoint(package) != nil {
+                Button("Remove provider", role: .destructive) {
+                    Permissions.shared.setEndpoint(package, nil)
+                    Permissions.shared.set(package, "hosted", false)
+                    dismiss()
+                }
             }
         }
-        .navigationTitle("Groq API key")
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear { key = Permissions.shared.groqKey(package) ?? "" }
-        .onChange(of: key) { Permissions.shared.setGroqKey(package, key) }
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .navigationTitle("Speech provider")
+        .onAppear {
+            guard let saved = Permissions.shared.endpoint(package) else { return }
+            url = saved.url.absoluteString
+            model = saved.model
+            key = saved.token
+        }
     }
 }
 

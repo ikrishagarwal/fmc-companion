@@ -39,8 +39,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import tools.fmc.companion.wire.Event
-import tools.fmc.companion.wire.GROQ_BOUNDARY
-import tools.fmc.companion.wire.groqMultipart
+import tools.fmc.companion.wire.HOSTED_BOUNDARY
+import tools.fmc.companion.wire.hostedMultipart
 import tools.fmc.companion.wire.HTTP_BODY_MAX
 import tools.fmc.companion.wire.HttpCall
 import tools.fmc.companion.wire.KeyValueStore
@@ -76,7 +76,7 @@ import tools.fmc.companion.wire.WEATHER_UNIT_KEY
 @SuppressLint("MissingPermission") // osAllows checked by the dispatcher
 class PhoneServices(private val context: Context, private val grants: Grants) : Phone {
     override fun grants(pkg: String) = grants.of(pkg)
-    override fun osAllows(cap: String) = if (cap == "groq") true else osAllows(context, cap)
+    override fun osAllows(cap: String) = if (cap == "hosted") true else osAllows(context, cap)
     override fun ask(pkg: String, cap: String, write: Boolean) {
         if (grants.markAsked(pkg, cap)) notifyAsk(context, pkg, cap, write)
     }
@@ -150,26 +150,27 @@ class PhoneServices(private val context: Context, private val grants: Grants) : 
     override suspend fun documents(pkg: String, method: Int, args: ByteArray): List<ByteArray> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { documentStore.documents(pkg, method, args) }
 
-    /** audio.transcribe's finish: runs system SpeechRecognizer or Groq according to per-app priority, with guarded fallback.
+    /** audio.transcribe's finish: runs system SpeechRecognizer or Hosted according to per-app priority, with guarded fallback.
      *  Audio stays in memory and is never logged; keys and transcripts are never logged. */
     override suspend fun transcribe(pkg: String, wav: ByteArray): String {
         val priority = grants.transcribePriority(pkg)
-        val groqAllowed = grants.of(pkg)["groq"] == true && grants.groqKey(pkg) != null
-        val order = if (priority == TranscribePriority.GROQ_FIRST) listOf("groq", "system") else listOf("system", "groq")
+        val order = speechProviders(
+            priority, grants.of(pkg)["hosted"] == true,
+            SpeechProvider("system", ::transcribeSystem),
+            grants.endpoint(pkg)?.let { SpeechProvider("hosted") { wav -> transcribeHosted(pkg, wav) } },
+        )
         var lastError: RpcError? = null
-        var sawNoSpeech = false
-        for (engine in order) {
-            if (engine == "groq" && !groqAllowed) continue
+        for (provider in order) {
+            val engine = provider.id
             try {
-                val text = if (engine == "system") transcribeSystem(wav) else transcribeGroq(pkg, wav)
+                val text = provider.recognize(wav)
                 DevLog.log(context, "$pkg audio.transcribe [$engine] → OK")
                 return text
             } catch (e: CancellationException) {
                 throw e
             } catch (_: NoSpeechException) {
                 DevLog.log(context, "$pkg audio.transcribe [$engine] → UNAVAILABLE")
-                sawNoSpeech = true
-                lastError = RpcError(RpcStatus.UNAVAILABLE)
+                return ""
             } catch (e: RpcError) {
                 DevLog.log(context, "$pkg audio.transcribe [$engine] → ${rpcStatusLabel(e.status)}")
                 lastError = e
@@ -178,7 +179,6 @@ class PhoneServices(private val context: Context, private val grants: Grants) : 
                 lastError = RpcError(RpcStatus.UNAVAILABLE)
             }
         }
-        if (sawNoSpeech) return ""
         throw lastError ?: RpcError(RpcStatus.DENIED)
     }
 
@@ -194,11 +194,13 @@ class PhoneServices(private val context: Context, private val grants: Grants) : 
         else -> "$status"
     }
 
-    private suspend fun transcribeGroq(pkg: String, wav: ByteArray): String {
-        val key = grants.groqKey(pkg) ?: throw RpcError(RpcStatus.DENIED)
-        val (code, body) = fetch("https://api.groq.com/openai/v1/audio/transcriptions", timeoutMs = 20_000, max = 8192,
-            method = "POST", body = groqMultipart(wav),
-            headers = listOf("Authorization" to "Bearer $key", "Content-Type" to "multipart/form-data; boundary=$GROQ_BOUNDARY"))
+    private suspend fun transcribeHosted(pkg: String, wav: ByteArray): String {
+        val allowed = grants.of(pkg)
+        if (allowed["transcription"] != true || allowed["hosted"] != true) throw RpcError(RpcStatus.DENIED)
+        val provider = grants.endpoint(pkg) ?: throw RpcError(RpcStatus.DENIED)
+        val (code, body) = fetch(provider.url, allowRedirects = false, timeoutMs = 20_000, max = 8192,
+            method = "POST", body = hostedMultipart(wav, provider.model),
+            headers = listOf("Authorization" to "Bearer ${provider.token}", "Content-Type" to "multipart/form-data; boundary=$HOSTED_BOUNDARY"))
         return when (code) {
             in 200..299 -> {
                 if (body.size > 8192) throw RpcError(RpcStatus.UNAVAILABLE)
@@ -212,39 +214,42 @@ class PhoneServices(private val context: Context, private val grants: Grants) : 
 
     private class NoSpeechException : Exception()
 
+    @android.annotation.TargetApi(33)
+    private suspend fun installedLanguage(recognizer: SpeechRecognizer): String {
+        val locale = java.util.Locale.getDefault()
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
+        val languages = withTimeoutOrNull(1500) {
+            suspendCancellableCoroutine<List<String>> { reply ->
+                recognizer.checkRecognitionSupport(intent, context.mainExecutor, object : android.speech.RecognitionSupportCallback {
+                    override fun onSupportResult(result: android.speech.RecognitionSupport) {
+                        if (reply.isActive) reply.resume(result.installedOnDeviceLanguages)
+                    }
+                    override fun onError(error: Int) {
+                        if (reply.isActive) reply.resume(emptyList())
+                    }
+                })
+            }
+        }.orEmpty()
+        val selected = speechLocale(locale, languages)
+        return selected
+    }
+
     /** On-device / system SpeechRecognizer via EXTRA_AUDIO_SOURCE (API 33+) on the main looper. */
     private suspend fun transcribeSystem(wav: ByteArray): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) throw RpcError(RpcStatus.UNAVAILABLE)
-        val canOnDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        val canSystem = SpeechRecognizer.isRecognitionAvailable(context)
-        if (!canOnDevice && !canSystem) throw RpcError(RpcStatus.UNAVAILABLE)
+        if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) throw RpcError(RpcStatus.UNAVAILABLE)
         val pcmOffset = if (wav.size > 44 && wav.copyOfRange(0, 4).contentEquals("RIFF".toByteArray())) 44 else 0
         if (wav.size <= pcmOffset) throw RpcError(RpcStatus.BAD_REQUEST)
         val pcm16k = upsample8kTo16k(wav, pcmOffset)
-        val modes = buildList {
-            if (canOnDevice) add(true)
-            if (canSystem) add(false)
-        }
-        var lastErr: Exception? = null
-        for (onDevice in modes) {
-            try {
-                return runSystemRecognizer(pcm16k, onDevice)
-            } catch (e: RpcError) {
-                if (e.status == RpcStatus.DENIED) throw e
-                lastErr = e
-            } catch (e: NoSpeechException) {
-                lastErr = e
-            }
-        }
-        throw lastErr ?: RpcError(RpcStatus.UNAVAILABLE)
-    }
-
-    private suspend fun runSystemRecognizer(pcm16k: ByteArray, onDevice: Boolean): String {
         return withContext(Dispatchers.Main.immediate) {
-            val recognizer = if (onDevice) {
-                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-            } else {
-                SpeechRecognizer.createSpeechRecognizer(context)
+            val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            val language = try {
+                installedLanguage(recognizer)
+            } catch (e: Throwable) {
+                recognizer.destroy()
+                throw e
             }
             val pipe = ParcelFileDescriptor.createPipe()
             val readPfd = pipe[0]
@@ -284,6 +289,10 @@ class PhoneServices(private val context: Context, private val grants: Grants) : 
                             override fun onError(error: Int) {
                                 readySignal.complete(Unit)
                                 if (!cont.isActive) return
+                                if (error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
+                                    DevLog.log(context, "Offline speech pack missing ($language)")
+                                    android.widget.Toast.makeText(context, "Download offline speech for $language, then retry.", android.widget.Toast.LENGTH_LONG).show()
+                                }
                                 val isNoSpeech = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                                 if (isNoSpeech && lastPartial.isNotEmpty()) {
                                     cont.resume(lastPartial)
@@ -309,6 +318,7 @@ class PhoneServices(private val context: Context, private val grants: Grants) : 
                         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
                             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                             putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readPfd)
                             putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)

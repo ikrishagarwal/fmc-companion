@@ -170,7 +170,7 @@ class RpcService : Service() {
             if (parseRequest(m) == null) continue
             val pkg = if (slot == SHELL_SLOT) named ?: continue else names[slot] ?: kLock.withLock { packageIn(s, slot) }?.also { names[slot] = it } ?: continue
             // empty: a part of http.request or a chunk of audio.transcribe before the last
-            // finish of audio.transcribe uploads to Groq or runs SpeechRecognizer: up to 25 s, so it gets 30 s of budget
+            // finish of audio.transcribe uploads to Hosted or runs SpeechRecognizer: up to 25 s, so it gets 30 s of budget
             val budget = if (m.size > 4 && m.u8(4) == Method.AUDIO) 30_000L else 7000L
             val replies = answer(pkg, m, phone, budget)?.takeIf { it.isNotEmpty() } ?: continue
             val line = DevLog.request(pkg, m, replies)

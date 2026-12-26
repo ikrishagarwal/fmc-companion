@@ -79,7 +79,7 @@ private val client = OkHttpClient.Builder().followRedirects(false).followSslRedi
  */
 suspend fun fetch(
     url: String, timeoutMs: Int = 6000, max: Int = 1 shl 20, method: String = "GET", body: ByteArray = ByteArray(0),
-    headers: List<Pair<String, String>> = emptyList(), cookies: CookieJar = CookieJar.NO_COOKIES,
+    headers: List<Pair<String, String>> = emptyList(), cookies: CookieJar = CookieJar.NO_COOKIES, allowRedirects: Boolean = true,
 ): Pair<Int, ByteArray> = withContext(Dispatchers.IO) {
     val c = client.newBuilder().cookieJar(cookies).connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
         .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS).writeTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS).build()
@@ -94,7 +94,7 @@ suspend fun fetch(
         c.newCall(req).execute().use { r ->
             val next = r.header("Location")?.let { u.resolve(it) }
             if (r.code in 300..399 && next != null) {
-                if (!next.isHttps || !next.host.equals(u.host, ignoreCase = true)) return@withContext r.code to ByteArray(0)
+                if (!allowRedirects || !next.isHttps || !next.host.equals(u.host, ignoreCase = true)) return@withContext r.code to ByteArray(0)
                 if (r.code in 301..303) { m = "GET"; b = ByteArray(0) }
                 u = next
                 return@repeat

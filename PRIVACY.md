@@ -46,7 +46,7 @@ It counts anonymous usage events (see below).
   you allowed for it (GET, POST, PUT, PATCH, DELETE). The request carries what the watch app put in it, the headers
   you set for that app and host, and the cookies that host set earlier. The host's answer goes to the watch.
 - **Updates (Android).** The app checks GitHub for a newer release.
-- **Optional third-party voice transcription (Groq).** If you grant `groq`, enter your own Groq API key, and configure Groq as fallback or primary transcriber, recorded speech is sent as a WAV file to `https://api.groq.com/openai/v1/audio/transcriptions` (`whisper-large-v3-turbo`) for transcription. Your Groq API key is stored encrypted on the phone (iOS Keychain, Android Keystore) and is sent only to `api.groq.com`—never to the watch or logs. Audio is not retained by Companion after the request finishes.
+- **Optional hosted speech.** Only apps with upload permission and a configured provider can send recordings to your chosen service. Depending on your settings, this can happen when offline speech fails. Companion sends the recording and token to the configured HTTPS endpoint. The provider’s retention policy applies. Settings are encrypted on the phone and the token never goes to the watch.
 
 ## Anonymous usage statistics
 
