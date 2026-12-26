@@ -670,8 +670,8 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
     }
     // "list:<kind>": See all or a category of the Store (Store.kt)
     if (value.startsWith("list:")) return StoreListScreen(model, value.removePrefix("list:"), open, back)
-    // "groqkey:<name>": the Groq API key of audio.transcribe
-    if (value.startsWith("groqkey:")) return GroqKeyScreen(value.removePrefix("groqkey:"), back)
+    // "hostedkey:<name>": the Hosted API key of audio.transcribe
+    if (value.startsWith("hostedkey:")) return HostedKeyScreen(value.removePrefix("hostedkey:"), back)
     // "store:<name>" from All: the store page; a bare name: the app's settings (permissions, Update, Delete)
     val store = value.startsWith("store:")
     val name = value.removePrefix("store:")
@@ -690,7 +690,7 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
     val app = WatchApp.all(model.listedLoader, grants).firstOrNull { it.name == name } ?: WatchApp(name)
     val listing = StoreApps.listing(name)
     val requested = grants.caps(name)
-    val caps = if ("transcription" in requested && "groq" !in requested) requested + "groq" else requested
+    val caps = if ("transcription" in requested && "hosted" !in requested) requested + "hosted" else requested
     val allowed = grants.of(name)
     val offInOs = caps.filter { allowed[it] == true && !osAllows(context, it) }
     Column {
@@ -840,19 +840,19 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
                                     Text("  ›", color = Fmc.secondary)
                                 }
                             }
-                            if (cap == "groq") {
+                            if (cap == "hosted") {
                                 val priority = grants.transcribePriority(name)
-                                Row(Modifier.fillMaxWidth().padding(start = 50.dp).clickable { open("groqkey:$name") },
+                                Row(Modifier.fillMaxWidth().padding(start = 50.dp).clickable { open("hostedkey:$name") },
                                     verticalAlignment = Alignment.CenterVertically) {
                                     Text(stringResource(R.string.transcribe_priority), Modifier.weight(1f))
-                                    Text(stringResource(if (priority == TranscribePriority.GROQ_FIRST) R.string.transcribe_groq_first else R.string.transcribe_system_first),
+                                    Text(stringResource(if (priority == TranscribePriority.HOSTED_FIRST) R.string.transcribe_hosted_first else R.string.transcribe_system_first),
                                         color = Fmc.secondary)
                                     Text("  ›", color = Fmc.secondary)
                                 }
-                                Row(Modifier.fillMaxWidth().padding(start = 50.dp).clickable { open("groqkey:$name") },
+                                Row(Modifier.fillMaxWidth().padding(start = 50.dp).clickable { open("hostedkey:$name") },
                                     verticalAlignment = Alignment.CenterVertically) {
-                                    Text(stringResource(R.string.groq_key), Modifier.weight(1f))
-                                    Text(stringResource(if (grants.groqKey(name) == null) R.string.groq_key_not_set else R.string.groq_key_set),
+                                    Text(stringResource(R.string.hosted_key), Modifier.weight(1f))
+                                    Text(stringResource(if (grants.endpoint(name) == null) R.string.hosted_key_not_set else R.string.hosted_key_set),
                                         color = Fmc.secondary)
                                     Text("  ›", color = Fmc.secondary)
                                 }
@@ -928,7 +928,7 @@ fun capTitle(cap: String) = when (cap) {
     "notify" -> str(R.string.cap_notify)
     "media" -> str(R.string.cap_media)
     "transcription" -> str(R.string.cap_transcription)
-    "groq" -> str(R.string.cap_groq)
+    "hosted" -> str(R.string.cap_hosted)
     "documents" -> str(R.string.cap_documents)
     else -> cap.removePrefix("http:")
 }
@@ -941,7 +941,7 @@ private fun CapTile(cap: String) = when (cap) {
     "notifications" -> IconTile(Icons.Default.Notifications, Color(0xFFE53935))
     "notify" -> IconTile(Icons.Default.Notifications, Color(0xFFFB8C00))
     "media" -> IconTile(Icons.Default.PlayArrow, Color(0xFFD81B60))
-    "transcription", "groq" -> IconTile(Icons.Default.Call, Color(0xFF8E24AA))
+    "transcription", "hosted" -> IconTile(Icons.Default.Call, Color(0xFF8E24AA))
     "documents" -> IconTile(Icons.Default.Edit, Color(0xFF546E7A))
     else -> IconTile(painterResource(R.drawable.ic_public), Color(0xFF757575))
 }
@@ -1136,22 +1136,25 @@ private fun ColumnScope.InfoStrip(app: WatchApp, listing: StoreApps.Listing) {
     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
 }
 
-/** The Groq API key and transcription priority of audio.transcribe: encrypted on the phone, never sent to the watch. */
+/** The Hosted API key and transcription priority of audio.transcribe: encrypted on the phone, never sent to the watch. */
 @Composable
-fun GroqKeyScreen(pkg: String, back: () -> Unit) {
+fun HostedKeyScreen(pkg: String, back: () -> Unit) {
     val context = LocalContext.current
     val grants = remember { Grants(context) }
-    var key by remember { mutableStateOf(grants.groqKey(pkg) ?: "") }
+    val saved = remember(pkg) { grants.endpoint(pkg) }
+    var url by remember { mutableStateOf(saved?.url.orEmpty()) }
+    var model by remember { mutableStateOf(saved?.model.orEmpty()) }
+    var key by remember { mutableStateOf(saved?.token.orEmpty()) }
     var priority by remember { mutableStateOf(grants.transcribePriority(pkg)) }
     Column {
-        Bar(stringResource(R.string.groq_key), back)
+        Bar(stringResource(R.string.hosted_key), back)
         LazyColumn {
             item {
                 Section(stringResource(R.string.transcribe_priority), footer = stringResource(R.string.transcribe_priority_footer)) {
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                         listOf(
                             TranscribePriority.SYSTEM_FIRST to R.string.transcribe_system_first,
-                            TranscribePriority.GROQ_FIRST to R.string.transcribe_groq_first,
+                            TranscribePriority.HOSTED_FIRST to R.string.transcribe_hosted_first,
                         ).forEachIndexed { i, (option, labelId) ->
                             SegmentedButton(
                                 selected = priority == option,
@@ -1168,10 +1171,22 @@ fun GroqKeyScreen(pkg: String, back: () -> Unit) {
                 }
             }
             item {
-                Section("api.groq.com", footer = stringResource(R.string.groq_key_footer, pkg)) {
-                    androidx.compose.material3.OutlinedTextField(key, { key = it; grants.setGroqKey(pkg, it) },
-                        Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.groq_key_label)) },
+                Section("Whisper-compatible API", footer = stringResource(R.string.hosted_key_footer, pkg)) {
+                    androidx.compose.material3.OutlinedTextField(url, { url = it; key = "" },
+                        Modifier.fillMaxWidth(), label = { Text("HTTPS transcription endpoint") }, singleLine = true)
+                    androidx.compose.material3.OutlinedTextField(model, { model = it },
+                        Modifier.fillMaxWidth(), label = { Text("Model") }, singleLine = true)
+                    androidx.compose.material3.OutlinedTextField(key, { key = it },
+                        Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.hosted_key_label)) },
                         singleLine = true, visualTransformation = PasswordVisualTransformation())
+                    val provider = SpeechEndpoint(url.trim(), model.trim(), key.trim())
+                    androidx.compose.material3.Button(onClick = { grants.setEndpoint(pkg, provider); back() },
+                        enabled = provider.valid()) { Text("Save provider") }
+                    if (saved != null) androidx.compose.material3.TextButton(onClick = {
+                        grants.setEndpoint(pkg, null)
+                        grants.set(pkg, "hosted", false)
+                        back()
+                    }) { Text("Remove provider") }
                 }
             }
         }

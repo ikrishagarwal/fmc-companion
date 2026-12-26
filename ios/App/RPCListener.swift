@@ -293,7 +293,7 @@ actor KLock {
         let package = named ?? apps[slot], who = package ?? "slot \(slot)"
         // empty: a part of http.request or a chunk of audio.transcribe before the last
         let methodByte: UInt8? = message.count > 4 ? message[message.startIndex + 4] : nil
-        // finish of audio.transcribe uploads to Groq: up to 25 s, inside the 30 s the background task gives
+        // finish of audio.transcribe uploads to Hosted: up to 25 s, inside the 30 s the background task gives
         let deadline: Duration = methodByte == RPCMethod.audio ? .seconds(30) : .seconds(7)
         guard let out = await answer(message, package: package, host: PhoneServices.shared, deadline: deadline), !out.isEmpty else { return }
         // "R1Q id method …" in, "R1A id status index total" out

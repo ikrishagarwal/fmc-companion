@@ -54,7 +54,7 @@ struct RPCVectors: Decodable {
         let noteMode: NoteMode
         struct Adpcm: Decodable { let note: String; let pcm: String; let block: String; let decoded: String }
         struct Wav: Decodable { let note: String; let pcm: String; let wav: String }
-        struct Multipart: Decodable { let note: String; let boundary: String; let wav: String; let body: String }
+        struct Multipart: Decodable { let note: String; let model: String; let boundary: String; let wav: String; let body: String }
         struct Transcript: Decodable { let note: String; let text: String; let records: [String] }
         let adpcm: [Adpcm]; let wav: [Wav]; let multipart: [Multipart]; let transcript: [Transcript]
     }
@@ -490,7 +490,7 @@ private func samples(_ d: Data) -> [Int16] {
     }
     #expect(decodeADPCM(Data([0, 0, 0])) == nil && decodeADPCM(Data([0, 0, 89, 0, 0])) == nil, "short or bad index")
     for v in a.wav { #expect(wavPCM16(samples(hex(v.pcm))) == hex(v.wav), "\(v.note)") }
-    for v in a.multipart { #expect(groqMultipart(wav: hex(v.wav), boundary: v.boundary) == hex(v.body), "\(v.note)") }
+    for v in a.multipart { #expect(hostedMultipart(wav: hex(v.wav), model: v.model, boundary: v.boundary) == hex(v.body), "\(v.note)") }
     for v in a.transcript { #expect(transcriptRecords(v.text) == v.records.map(hex), "\(v.note)") }
 }
 
@@ -529,7 +529,7 @@ private func samples(_ d: Data) -> [Int16] {
     #expect(await answer(chunk(220, block, id: 2), package: pkg, host: h) == [])
     #expect(await ask(h, start(1), package: pkg)?.0 == .ask)
     #expect(h.asked == ["\(pkg) transcription"])
-    h.given[pkg] = ["transcription": true, "groq": false]
+    h.given[pkg] = ["transcription": true, "hosted": false]
     try await begin(1)
     #expect(await ask(h, call(RPCMethod.audio, [0, 2], id: 1), package: pkg)?.0 == .badRequest, "format 1 only")
     try await begin(1)

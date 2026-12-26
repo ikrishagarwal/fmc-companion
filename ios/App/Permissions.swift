@@ -12,7 +12,12 @@ import WireKit
 
     enum TranscriberOrder: String, Codable, CaseIterable, Sendable {
         case systemFirst
-        case groqFirst
+        case hostedFirst
+
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = Self(rawValue: value) ?? .systemFirst
+        }
     }
 
     struct Store: Codable {
@@ -71,13 +76,13 @@ import WireKit
 
     func pendingCount(_ package: String) -> Int { caps(package).filter { isPending(package, $0) }.count }
 
-    /// Forgets every answer, the headers, the sign-ins, the Groq key and the cookies: the next calls ask again.
+    /// Forgets every answer, the headers, the sign-ins, the Hosted key and the cookies: the next calls ask again.
     func reset(_ package: String) {
         for cap in caps(package) where cap.hasPrefix("http:") {
             setHeaders(package, String(cap.dropFirst(5)), [])
             Logins.shared.set(package, String(cap.dropFirst(5)), nil)
         }
-        setGroqKey(package, "")
+        setEndpoint(package, nil)
         PhoneServices.shared.clearCookies(package)
         Jobs.shared.clear(package)
         Task { await Documents.shared.reset(package) }
@@ -131,15 +136,30 @@ import WireKit
         save()
     }
 
-    /// The Groq API key of audio.transcribe: in the Keychain (account `g|<package>`), never logged or sent to the watch.
-    func groqKey(_ package: String) -> String? {
-        guard let key = Keychain.get("g|\(package)")?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return nil }
-        return key
+    struct SpeechEndpoint: Codable {
+        let url: URL
+        let model: String
+        let token: String
+
+        var valid: Bool {
+            url.scheme == "https" && !(url.host ?? "").isEmpty && url.user == nil && url.password == nil &&
+            url.query == nil && url.fragment == nil && !model.isEmpty && !token.isEmpty &&
+            (model + token).rangeOfCharacter(from: .controlCharacters) == nil
+        }
     }
 
-    func setGroqKey(_ package: String, _ key: String) {
-        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        Keychain.set("g|\(package)", k.isEmpty ? nil : k)
+    func endpoint(_ package: String) -> SpeechEndpoint? {
+        guard let raw = Keychain.get("speech|\(package)"),
+              let value = try? JSONDecoder().decode(SpeechEndpoint.self, from: Data(raw.utf8)),
+              value.valid else { return nil }
+        return value
+    }
+
+    func setEndpoint(_ package: String, _ value: SpeechEndpoint?) {
+        guard value?.valid != false else { return }
+        let data = value.flatMap { try? JSONEncoder().encode($0) }
+        Keychain.set("speech|\(package)", data.map { String(decoding: $0, as: UTF8.self) })
+        Keychain.set("g|\(package)", nil)
     }
 
     func transcriberOrder(_ package: String) -> TranscriberOrder {
@@ -167,7 +187,7 @@ import WireKit
         case "notifications": String(localized: "your notifications")
         case "notify": String(localized: "to send you notifications")
         case "transcription": String(localized: "to transcribe watch recordings on this phone")
-        case "groq": String(localized: "to send your voice to Groq for transcription")
+        case "hosted": String(localized: "to send your voice to your speech provider for transcription")
         case "documents": String(localized: "to read and write files in a folder you choose")
         default: cap.hasPrefix("http:") ? String(localized: "the web: \(String(cap.dropFirst(5)))") : cap
         }

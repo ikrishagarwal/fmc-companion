@@ -62,7 +62,7 @@ Capabilities:
 | `media` | `media.now_playing`, `media.control` | Android: notification listener access (the same switch as `notifications`). iOS: none possible, the methods answer `UNAVAILABLE` |
 | `notify` | `notify` | iOS: notification authorization (a turned-off one drops it silently); Android: `POST_NOTIFICATIONS` |
 | `transcription` | `audio.transcribe` | System speech recognition on the phone |
-| `groq` | Optional cloud provider only | — (the user's Groq API key for the package: iOS Keychain, Android SecureStore) |
+| `hosted` | Optional speech uploads | Phone-only endpoint, model and token per app |
 
 Flow:
 
@@ -357,17 +357,21 @@ watch, and the phone never logs them.
 ### `0x42 audio.transcribe`
 
 Speech to text on the phone: the app streams recorded audio, the phone transcribes it using the configured provider
-order (**system speech recognizer first, guarded Groq fallback** by default; configurable per app in Companion) and
+order (**system speech recognizer first, optional hosted fallback** by default; configurable per app in Companion) and
 answers the transcript.
 - **System provider** (`SpeechRecognizer` on Android, `SFSpeechRecognizer` on iOS): requires on-device support and OS
   speech recognition permissions.
-- **Groq provider** (`groq` cap): optional fallback or primary provider using the user's own Groq API key
-  (`whisper-large-v3-turbo`; iOS keeps the key in the Keychain, Android in Keystore/SecureStore). The key goes only
-  to `api.groq.com` and never to the watch or the log; Groq is only called when `groq` is granted and a key is set.
-- **Developer log (`rpc.log`)**: records only `<package> audio.transcribe [<system|groq>] → <STATUS>` without audio,
+- **Hosted speech** requires explicit upload permission and a saved HTTPS endpoint, model and bearer token for that app. Companion keeps these together in encrypted storage and refuses redirects. Changing the URL requires a new token entry. The watch cannot configure a destination.
+  The adapter accepts Whisper-compatible multipart APIs returning plain text.
+  Configure one full HTTPS transcription URL per app without embedded credentials, query or fragment.
+  A different authentication scheme, upload format or response schema needs a new Companion adapter.
+  Keep provider selection, request encoding and response parsing on the phone. Watch apps use the same
+  start, chunk, finish, result and cancel operations for every provider.
+  Without a configured and permitted adapter the only provider is system speech.
+- **Developer log (`rpc.log`)**: records only `<package> audio.transcribe [<system|hosted>] → <STATUS>` without audio,
   transcripts, or keys.
 
-Grant `transcription` per app. The system provider runs locally. If the device or language lacks a local recognizer, the phone can only use Groq with a separate per-app upload grant and a configured key. No provider selection or key travels over the watch protocol.
+Grant `transcription` per app. The system provider runs locally. If the device or language lacks a local recognizer, the phone can only use hosted speech with a separate per-app upload grant and a configured key. No provider selection or key travels over the watch protocol.
 
 A stream is one `start`, many `chunk`s and an async `finish`/`result` (or `cancel`), all using `audio.rs` framing:
 
@@ -396,11 +400,9 @@ them.
   stream's is ignored. A stream is at most 60 s (480000 samples): a chunk that would pass that is `TOO_LARGE` and
   drops the open stream.
 - **finish / result**: decodes the open stream (at least 8000 samples, 1 s; fewer is `BAD_REQUEST` and drops it) and
-  runs transcription on the phone's configured provider order (System → Groq by default, or Groq → System if
-  configured). When Groq is used, it POSTs to `https://api.groq.com/openai/v1/audio/transcriptions` with
-  `Authorization: Bearer ‹key›`, multipart: `file` (`audio.wav`, `audio/wav`, the WAV), `model`
-  `whisper-large-v3-turbo`, `response_format` `text`, `temperature` `0` (`audio.wav`, `audio.multipart` vectors; no
-  `language`, so Groq detects it). Transcripts are trimmed and answered after record 0 (`SPEECH_FINAL`) as records of
+  runs transcription using the provider order configured on the phone. The hosted adapter POSTs
+  a multipart WAV file, the selected model, response_format=text and temperature=0
+  with bearer authentication to the configured URL. Transcripts are trimmed and answered after record 0 (SPEECH_FINAL) as records of
   1–121 UTF-8 bytes cut on code points, at most 24 records (2904 bytes; the rest is dropped); empty is `OK` with
   `SPEECH_EMPTY` (`audio.transcript` vectors). `401`/`403` is `DENIED`; `413` `TOO_LARGE`; `429`, another status, no
   network or timeout is `UNAVAILABLE`. A provider error is terminal for that operation. Start a new recording to retry. On success the open stream is dropped and the transcript cached per package and `id` for `result`
@@ -612,9 +614,9 @@ client, so anyone in range can read them off the air.
 - Location: only 0.1° and the locality, and only after the user allowed `location` for that package, with the same
   line on the permission screen.
 - Audio and transcripts (`audio.transcribe`): the app's recorded speech goes over the channel to the companion, which
-  transcribes it using the phone's speech recognizer by default or Groq when configured/selected as fallback. The
+  transcribes it using the phone's speech recognizer by default or Hosted when configured/selected as fallback. The
   transcript travels back over the same channel, and any saved notes are stored via generic `documents.*` in the
-  user-chosen folder. Developer logs contain RPC status and provider tag (`[system]` or `[groq]`) only.
+  user-chosen folder. Developer logs contain RPC status and provider tag (`[system]` or `[hosted]`) only.
   Before public release, resolve whether this Bluetooth link is acceptable for recorded speech and transcripts, and
   verify locked-screen recording, the advertised maximum hold, and folder recovery on a real Watch Pro 2 paired with
   both Android and iOS.

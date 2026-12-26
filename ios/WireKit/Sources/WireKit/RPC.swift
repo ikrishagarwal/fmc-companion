@@ -448,7 +448,7 @@ public func notificationRecord(_ n: PhoneNotification, show: Bool) -> Data {
     func weather() async throws -> (now: WeatherNow, hours: WeatherHours?, days: [WeatherDay])
     /// http.get and http.request, with the user's headers and the cookie jar of (package, host).
     func http(_ call: HTTPCall, package: String) async throws -> (code: Int, body: Data)
-    /// audio.transcribe finalization: on-device recognition first, Groq only when enabled and allowed; DENIED
+    /// audio.transcribe finalization: on-device recognition first, Hosted only when enabled and allowed; DENIED
     /// without a usable provider. The WAV stays in memory and is never written to disk.
     func transcribe(_ package: String, wav: Data) async throws -> String
     /// A granted `documents.*` call; the service enforces folder grants, revisions, sizes and idempotency.

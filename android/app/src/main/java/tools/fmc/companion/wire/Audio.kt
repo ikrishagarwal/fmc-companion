@@ -4,7 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.security.SecureRandom
 
 // audio.transcribe (docs/miniapp-rpc.md, 0x42): IMA ADPCM blocks from the watch → PCM16 WAV → the configured
-// on-device recognizer, or Groq when the user allowed the fallback. The codec, WAV, multipart body and transcript
+// on-device recognizer, or Hosted when the user allowed the fallback. The codec, WAV, multipart body and transcript
 // records are pure; SpeechStreams is the per-package stream/result state the dispatcher keeps. Vectors:
 // rpc-vectors.json (`audio`).
 
@@ -22,8 +22,8 @@ const val AUDIO_SAMPLES_MIN = 8_000
 const val AUDIO_SAMPLES_MAX = 480_000
 /** Transcript records per answer: 24 × 121 bytes = 2904 bytes of UTF-8. */
 const val TRANSCRIPT_MAX_RECORDS = 24
-/** The multipart boundary of the Groq request; fixed so the body has a vector. */
-const val GROQ_BOUNDARY = "----FMCCompanionAudio7MA4YWxkTrZu0gW"
+/** The multipart boundary of the Hosted request; fixed so the body has a vector. */
+const val HOSTED_BOUNDARY = "----FMCCompanionAudio7MA4YWxkTrZu0gW"
 
 private val STEPS = intArrayOf(
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97,
@@ -75,8 +75,8 @@ fun wavPcm16(samples: ShortArray, rate: Int = 8000): ByteArray {
     return d.toByteArray()
 }
 
-/** The multipart body of Groq's `/openai/v1/audio/transcriptions`: the WAV as `file`, the fixed model and format. */
-fun groqMultipart(wav: ByteArray, boundary: String = GROQ_BOUNDARY): ByteArray {
+/** The multipart body of a hosted transcription request: the WAV as `file`, the selected model and format. */
+fun hostedMultipart(wav: ByteArray, model: String, boundary: String = HOSTED_BOUNDARY): ByteArray {
     val d = ByteArrayOutputStream()
     fun part(name: String, value: ByteArray, extra: String = "", type: String? = null) {
         d.write("--$boundary\r\n".toByteArray())
@@ -87,7 +87,7 @@ fun groqMultipart(wav: ByteArray, boundary: String = GROQ_BOUNDARY): ByteArray {
         d.write("\r\n".toByteArray())
     }
     part("file", wav, "; filename=\"audio.wav\"", "audio/wav")
-    part("model", "whisper-large-v3-turbo".toByteArray())
+    part("model", model.toByteArray())
     part("response_format", "text".toByteArray())
     part("temperature", "0".toByteArray())
     d.write("--$boundary--\r\n".toByteArray())

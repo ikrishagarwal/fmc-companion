@@ -1,7 +1,7 @@
 import Foundation
 
 // audio.transcribe (docs/miniapp-rpc.md, 0x42): IMA ADPCM blocks from the watch → PCM16 WAV → the configured
-// on-device recognizer, or Groq when the user allowed the fallback. The codec, WAV, multipart body and transcript
+// on-device recognizer, or Hosted when the user allowed the fallback. The codec, WAV, multipart body and transcript
 // records are pure; SpeechStreams is the per-package stream/result state the dispatcher keeps. Vectors:
 // rpc-vectors.json (`audio`).
 
@@ -19,8 +19,8 @@ public let audioSamplesMin = 8_000
 public let audioSamplesMax = 480_000
 /// Transcript records per answer: 24 × 121 bytes = 2904 bytes of UTF-8.
 public let transcriptMaxRecords = 24
-/// The multipart boundary of the Groq request; fixed so the body has a vector.
-public let groqBoundary = "----FMCCompanionAudio7MA4YWxkTrZu0gW"
+/// The multipart boundary of the Hosted request; fixed so the body has a vector.
+public let hostedBoundary = "----FMCCompanionAudio7MA4YWxkTrZu0gW"
 
 private let adpcmSteps: [Int] = [
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97,
@@ -92,8 +92,8 @@ public func wavPCM16(_ samples: [Int16], rate: Int = 8000) -> Data {
     return d
 }
 
-/// The multipart body of Groq's `/openai/v1/audio/transcriptions`: the WAV as `file`, the fixed model and format.
-public func groqMultipart(wav: Data, boundary: String = groqBoundary) -> Data {
+/// The multipart body of a hosted transcription request: the WAV as `file`, the selected model and format.
+public func hostedMultipart(wav: Data, model: String, boundary: String = hostedBoundary) -> Data {
     var d = Data()
     func part(_ name: String, _ value: Data, extra: String = "", type: String? = nil) {
         d.append(Data("--\(boundary)\r\n".utf8))
@@ -104,7 +104,7 @@ public func groqMultipart(wav: Data, boundary: String = groqBoundary) -> Data {
         d.append(Data("\r\n".utf8))
     }
     part("file", wav, extra: "; filename=\"audio.wav\"", type: "audio/wav")
-    part("model", Data("whisper-large-v3-turbo".utf8))
+    part("model", Data(model.utf8))
     part("response_format", Data("text".utf8))
     part("temperature", Data("0".utf8))
     d.append(Data("--\(boundary)--\r\n".utf8))

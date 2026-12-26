@@ -372,7 +372,7 @@ interface Phone {
      *  payload. */
     suspend fun call(pkg: String, method: Int, args: ByteArray): List<ByteArray>
 
-    /** audio.transcribe finalization: on-device recognition first, Groq only when enabled and allowed; DENIED
+    /** audio.transcribe finalization: on-device recognition first, Hosted only when enabled and allowed; DENIED
      *  without a usable provider. The WAV stays in memory and is never written to disk. */
     suspend fun transcribe(pkg: String, wav: ByteArray): String
 

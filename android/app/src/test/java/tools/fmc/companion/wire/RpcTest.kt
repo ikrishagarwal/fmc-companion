@@ -299,7 +299,7 @@ class RpcTest {
         } }
         a.getJSONArray("multipart").let { arr -> (0 until arr.length()).forEach { i ->
             val o = arr.getJSONObject(i)
-            assertContentEquals(hex(o.getString("body")), groqMultipart(hex(o.getString("wav")), o.getString("boundary")), o.getString("note"))
+            assertContentEquals(hex(o.getString("body")), hostedMultipart(hex(o.getString("wav")), o.getString("model"), o.getString("boundary")), o.getString("note"))
         } }
         a.getJSONArray("transcript").let { arr -> (0 until arr.length()).forEach { i ->
             val o = arr.getJSONObject(i)
@@ -354,7 +354,7 @@ class RpcTest {
         assertEquals(emptyList(), answer(pkg, chunk(220, block, 2), p))
         assertEquals(RpcStatus.ASK, status(answer(pkg, start(1), p)))
         assertEquals(listOf("$pkg transcription"), p.asked)
-        p.grants["groq"] = false
+        p.grants["hosted"] = false
         p.grants["transcription"] = true
         assertEquals(RpcStatus.OK, status(answer(pkg, start(1), p)))
         assertEquals(RpcStatus.BAD_REQUEST, status(answer(pkg, start(1, 2), p)), "format 1 only")
